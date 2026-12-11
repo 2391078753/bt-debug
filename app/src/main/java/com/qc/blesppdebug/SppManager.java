@@ -66,6 +66,52 @@ public class SppManager {
         return list;
     }
 
+    /**
+     * 尝试从系统已配对的经典/双模蓝牙设备中，匹配出 BLE 设备对应的真实 BR/EDR MAC
+     * （BLE 广播地址通常为 RPA 或独立随机地址，无法直接用于 SPP RFCOMM 连接）
+     */
+    public BluetoothDevice findMatchingClassicDevice(String bleName, String bleAddr) {
+        List<BluetoothDevice> bonded = getBondedDevices();
+        if (bonded.isEmpty()) return null;
+
+        // 1. 地址直接一致（部分双模芯片 BLE 与 BR/EDR 共用 Public MAC）
+        if (bleAddr != null && !bleAddr.isEmpty()) {
+            for (BluetoothDevice d : bonded) {
+                if (bleAddr.equalsIgnoreCase(d.getAddress())) {
+                    return d;
+                }
+            }
+        }
+
+        // 2. 规范化名称完全匹配（去除常见 -LE / _LE / LE / -BLE 后缀）
+        String normBle = normalizeName(bleName);
+        if (normBle.isEmpty()) return null;
+        for (BluetoothDevice d : bonded) {
+            if (normBle.equals(normalizeName(d.getName()))) {
+                return d;
+            }
+        }
+
+        // 3. 名称包含匹配（仅在唯一命中时采用，避免多设备误判）
+        BluetoothDevice partial = null;
+        for (BluetoothDevice d : bonded) {
+            String normClassic = normalizeName(d.getName());
+            if (normClassic.isEmpty()) continue;
+            if (normClassic.contains(normBle) || normBle.contains(normClassic)) {
+                if (partial != null) return null;
+                partial = d;
+            }
+        }
+        return partial;
+    }
+
+    private static String normalizeName(String name) {
+        if (name == null) return "";
+        String s = name.trim().toLowerCase(java.util.Locale.US);
+        s = s.replaceAll("([\\s_-]+)(ble|le)$", "");
+        return s.trim();
+    }
+
     public void startScan() {
         if (adapter == null || !adapter.isEnabled()) {
             listener.onLog("[SPP] 蓝牙未开启");
