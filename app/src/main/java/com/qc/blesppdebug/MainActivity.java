@@ -82,6 +82,8 @@ public class MainActivity extends Activity implements BleManager.Listener, SppMa
     private LogStore logStore;
     private CommandStore cmdStore;
     private List<CommandStore.Cmd> commands;
+    private UuidStore uuidStore;
+    private List<UuidStore.Item> savedUuids;
 
     private Tab currentTab = Tab.BLE;
     private boolean bleConnected = false;
@@ -90,13 +92,14 @@ public class MainActivity extends Activity implements BleManager.Listener, SppMa
     private String connectedBleAddr = "";
     private String matchedClassicMac = "";
     private String matchedClassicName = "";
+    private String advExtractedMac = "";
 
     // 顶栏 Tab
     private TextView tabBle, tabSpp;
     private View blePage, sppPage;
 
     // BLE 页控件
-    private TextView tvBleDot, tvBleStatus, tvBleTarget, tvServicesTitle;
+    private TextView tvBleDot, tvBleStatus, tvBleDevInfo, tvBleTarget, tvServicesTitle;
     private LinearLayout servicesContainer;
     private final Set<UUID> expandedServices = new HashSet<>();
 
@@ -105,6 +108,7 @@ public class MainActivity extends Activity implements BleManager.Listener, SppMa
     private View sppBleQuickBox;
     private TextView tvSppBleDevName, tvSppBleDevAddr;
     private EditText etSppMac, etSppUuid;
+    private FlowLayout sppUuidFlow;
 
     // 共享控件
     private View topScrollWrap;
@@ -129,6 +133,8 @@ public class MainActivity extends Activity implements BleManager.Listener, SppMa
         logStore = new LogStore();
         cmdStore = new CommandStore(this);
         commands = cmdStore.load();
+        uuidStore = new UuidStore(this);
+        savedUuids = uuidStore.load();
 
         buildUi();
         requestBluetoothPermissions();
@@ -274,11 +280,21 @@ public class MainActivity extends Activity implements BleManager.Listener, SppMa
         tvBleDot = dot();
         row.addView(tvBleDot);
         tvBleStatus = subText("未连接");
+        tvBleStatus.setPadding(0, 0, dp(8), 0);
         row.addView(tvBleStatus, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         row.addView(primaryBtn("扫描连接", v -> showBleScanDialog()));
         row.addView(gap(6));
         row.addView(outlineBtn("断开", v -> bleManager.disconnect()));
         connBody.addView(row);
+
+        tvBleDevInfo = subText("");
+        tvBleDevInfo.setTextColor(TEXT);
+        tvBleDevInfo.setTextSize(12);
+        tvBleDevInfo.setTypeface(Typeface.MONOSPACE);
+        tvBleDevInfo.setSingleLine(false);
+        tvBleDevInfo.setPadding(0, dp(6), 0, 0);
+        tvBleDevInfo.setVisibility(View.GONE);
+        connBody.addView(tvBleDevInfo);
 
         tvBleTarget = subText("当前写特征: 未选择（连接后可在下方服务列表中切换）");
         tvBleTarget.setTextSize(11.5f);
@@ -449,10 +465,17 @@ public class MainActivity extends Activity implements BleManager.Listener, SppMa
         tvSppDot = dot();
         sppRow.addView(tvSppDot);
         tvSppStatus = subText("未连接");
+        tvSppStatus.setSingleLine(false);
+        tvSppStatus.setPadding(0, 0, dp(8), 0);
         sppRow.addView(tvSppStatus, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         sppRow.addView(textBtn("扫描", v -> showSppScanDialog()));
         sppRow.addView(gap(6));
-        sppRow.addView(primaryBtn("直连", v -> sppManager.connect(etSppMac.getText().toString(), etSppUuid.getText().toString())));
+        sppRow.addView(primaryBtn("直连", v -> {
+            String mac = etSppMac.getText().toString().trim();
+            String uuid = etSppUuid.getText().toString().trim();
+            if (!uuid.isEmpty()) saveLastSppUuid(uuid);
+            sppManager.connect(mac, uuid);
+        }));
         sppRow.addView(gap(6));
         sppRow.addView(outlineBtn("断开", v -> sppManager.disconnect()));
         body.addView(sppRow);
@@ -493,7 +516,9 @@ public class MainActivity extends Activity implements BleManager.Listener, SppMa
         tvSppBleDevAddr.setTypeface(Typeface.MONOSPACE);
         tvSppBleDevAddr.setSingleLine(true);
         devInfo.addView(tvSppBleDevAddr);
-        quick.addView(devInfo, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+        LinearLayout.LayoutParams dlp = new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f);
+        dlp.rightMargin = dp(8);
+        quick.addView(devInfo, dlp);
 
         TextView btnQuick = miniBtn("连接 SPP ›", PRIMARY, Color.WHITE, 0, v -> showSppConnectDialog());
         quick.addView(btnQuick);
@@ -505,71 +530,202 @@ public class MainActivity extends Activity implements BleManager.Listener, SppMa
         etSppMac = input("经典蓝牙 MAC（如 AA:BB:CC:DD:EE:FF）", "");
         body.addView(labeled("MAC", etSppMac));
 
-        etSppUuid = input("SPP UUID", SppManager.STD_SPP_UUID);
+        String savedUuid = loadLastSppUuid();
+        etSppUuid = input("SPP UUID", savedUuid.isEmpty() ? SppManager.STD_SPP_UUID : savedUuid);
+        etSppUuid.setTypeface(Typeface.MONOSPACE);
         LinearLayout uuidRow = hbox();
         uuidRow.addView(etSppUuid, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
         uuidRow.addView(gap(6));
-        TextView uuidReset = textBtn("标准UUID", v -> etSppUuid.setText(SppManager.STD_SPP_UUID));
-        uuidRow.addView(uuidReset);
+        TextView btnSaveUuid = textBtn("+ 保存", v -> showUuidEditor(-1, etSppUuid.getText().toString().trim(), null));
+        uuidRow.addView(btnSaveUuid);
         body.addView(labeled("UUID", uuidRow));
+
+        sppUuidFlow = new FlowLayout(this, dp(6), dp(6));
+        LinearLayout.LayoutParams uflp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        uflp.topMargin = dp(8);
+        body.addView(sppUuidFlow, uflp);
+        renderSppUuidChips();
 
         page.addView(card("SPP 连接", null, body, true));
         return page;
     }
 
-    /** 点击已连接的 BLE 设备后，优先填入匹配到的真实经典蓝牙 MAC（绝不误填 BLE 广播地址），UUID 由用户自行填写 */
-    private void showSppConnectDialog() {
-        updateMatchedClassicDevice();
-        if (!matchedClassicMac.isEmpty()) {
-            etSppMac.setText(matchedClassicMac);
-            String title = (matchedClassicName.isEmpty() ? connectedBleName : matchedClassicName)
-                    + "（已匹配经典蓝牙 MAC）";
-            showSppConnectDialog(title, matchedClassicMac, true, false);
-        } else {
-            String title = (connectedBleName.isEmpty() ? "已连接 BLE 设备" : connectedBleName)
-                    + "（未匹配到已配对经典 MAC，请选择或手动输入）";
-            String existingMac = etSppMac.getText().toString().trim();
-            showSppConnectDialog(title, existingMac, true, true);
+    private void renderSppUuidChips() {
+        if (sppUuidFlow == null) return;
+        sppUuidFlow.removeAllViews();
+        for (int i = 0; i < savedUuids.size(); i++) {
+            final int idx = i;
+            UuidStore.Item it = savedUuids.get(i);
+            TextView chip = miniBtn(it.name, PRIMARY_SOFT, PRIMARY_TEXT, 0, v -> {
+                etSppUuid.setText(it.uuid);
+                saveLastSppUuid(it.uuid);
+                toast("已选用 UUID: " + it.name);
+            });
+            chip.setOnLongClickListener(v -> {
+                showUuidEditor(idx, it.uuid, null);
+                return true;
+            });
+            sppUuidFlow.addView(chip);
         }
     }
 
+    private void showUuidEditor(int index, String presetUuid, Runnable onSaved) {
+        boolean edit = index >= 0 && index < savedUuids.size();
+        UuidStore.Item src = edit ? savedUuids.get(index) : null;
+
+        LinearLayout box = vbox();
+        box.setPadding(dp(20), dp(8), dp(20), 0);
+        EditText etName = input("备注名称，如 设备A / 测试-SPP", edit ? src.name : "");
+        EditText etUuid = input("请输入完整 SPP UUID", edit ? src.uuid : (presetUuid != null ? presetUuid : ""));
+        etUuid.setTypeface(Typeface.MONOSPACE);
+        box.addView(labeled("名称", etName));
+        box.addView(labeled("UUID", etUuid));
+
+        AlertDialog.Builder b = new AlertDialog.Builder(this)
+                .setTitle(edit ? "编辑常用 UUID" : "保存常用 UUID")
+                .setView(box)
+                .setPositiveButton("保存", null)
+                .setNegativeButton("取消", null);
+        if (edit) b.setNeutralButton("删除", null);
+        AlertDialog dlg = b.create();
+        dlg.setOnShowListener(d -> {
+            dlg.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v -> {
+                String name = etName.getText().toString().trim();
+                String uuid = etUuid.getText().toString().trim();
+                if (name.isEmpty()) { toast("请输入名称"); return; }
+                try {
+                    UUID.fromString(uuid);
+                } catch (Exception e) {
+                    toast("UUID 格式不正确");
+                    return;
+                }
+                if (edit) {
+                    src.name = name;
+                    src.uuid = uuid;
+                } else {
+                    savedUuids.add(new UuidStore.Item(name, uuid));
+                }
+                uuidStore.save(savedUuids);
+                renderSppUuidChips();
+                if (onSaved != null) onSaved.run();
+                toast("已保存 UUID: " + name);
+                dlg.dismiss();
+            });
+            if (edit) {
+                View del = dlg.getButton(AlertDialog.BUTTON_NEUTRAL);
+                ((TextView) del).setTextColor(BAD);
+                del.setOnClickListener(v -> {
+                    savedUuids.remove(index);
+                    uuidStore.save(savedUuids);
+                    renderSppUuidChips();
+                    if (onSaved != null) onSaved.run();
+                    dlg.dismiss();
+                });
+            }
+        });
+        dlg.show();
+    }
+
+    /** 计算 BLE 联动 SPP 时的推荐 MAC：已配对经典 MAC > 广播包 0xFF 提取 MAC（与 BLE 地址不同则优先） > BLE 广播地址 */
+    private String resolvePreferredSppMac() {
+        if (!matchedClassicMac.isEmpty()) return matchedClassicMac;
+        if (!advExtractedMac.isEmpty()) {
+            return advExtractedMac.equalsIgnoreCase(connectedBleAddr) ? connectedBleAddr : advExtractedMac;
+        }
+        return connectedBleAddr;
+    }
+
+    /** 点击已连接的 BLE 设备后，按优先级填入 MAC，UUID 留空由用户自行填写 */
+    private void showSppConnectDialog() {
+        updateMatchedClassicDevice();
+        String targetMac = resolvePreferredSppMac();
+        if (!targetMac.isEmpty()) {
+            etSppMac.setText(targetMac);
+        }
+        String devName = connectedBleName.isEmpty() ? "已连接 BLE 设备" : connectedBleName;
+        String sourceHint;
+        boolean warn = false;
+        if (!matchedClassicMac.isEmpty()) {
+            sourceHint = devName + " · 已配对经典 MAC";
+        } else if (!advExtractedMac.isEmpty() && !advExtractedMac.equalsIgnoreCase(connectedBleAddr)) {
+            sourceHint = devName + " · 广播包 MAC";
+        } else if (!advExtractedMac.isEmpty()) {
+            sourceHint = devName + " · 广播地址";
+        } else {
+            sourceHint = devName + " · BLE 地址（连不上请点扫描经典）";
+            warn = true;
+        }
+        showSppConnectDialog(sourceHint, targetMac, true, true, warn);
+    }
+
     /** 弹窗确认/修改 MAC 与 SPP UUID 并发起连接 */
-    private void showSppConnectDialog(String devTitle, String defaultMac, boolean blankUuid, boolean showScanBtn) {
-        String defaultUuid = blankUuid ? "" : etSppUuid.getText().toString().trim();
+    private void showSppConnectDialog(String devTitle, String defaultMac, boolean blankIfUnsaved, boolean showExtraBtns, boolean warnTitle) {
+        String savedUuid = loadLastSppUuid();
+        String defaultUuid = !savedUuid.isEmpty()
+                ? savedUuid
+                : (blankIfUnsaved ? "" : etSppUuid.getText().toString().trim());
 
         LinearLayout box = vbox();
         box.setPadding(dp(20), dp(10), dp(20), 0);
 
         TextView tvDev = subText(devTitle);
         tvDev.setSingleLine(false);
-        tvDev.setTextColor(showScanBtn ? BAD : PRIMARY_TEXT);
+        tvDev.setTextColor(warnTitle ? BAD : PRIMARY_TEXT);
         tvDev.setTypeface(Typeface.DEFAULT_BOLD);
         box.addView(tvDev);
 
-        EditText etMacDlg = input("请输入经典蓝牙 MAC（非 BLE 广播地址）", defaultMac);
+        EditText etMacDlg = input("请输入经典蓝牙 MAC", defaultMac);
         etMacDlg.setTypeface(Typeface.MONOSPACE);
         box.addView(labeled("MAC", etMacDlg));
 
         EditText etUuidDlg = input("请输入 SPP UUID", defaultUuid);
         etUuidDlg.setTypeface(Typeface.MONOSPACE);
         box.addView(labeled("UUID", etUuidDlg));
-        if (!defaultMac.isEmpty() && blankUuid) {
+        if (!defaultMac.isEmpty() && defaultUuid.isEmpty()) {
             etUuidDlg.requestFocus();
         }
 
-        LinearLayout quickUuidRow = hbox();
-        quickUuidRow.setGravity(Gravity.END);
-        quickUuidRow.setPadding(0, dp(8), 0, 0);
-        TextView btnPickClassic = showScanBtn
-                ? miniBtn("扫描/选经典设备", Color.parseColor("#F1F5F9"), TEXT, LINE, null)
+        // 已保存的常用 UUID 快捷选择区（支持在弹窗内一键选用或新增保存）
+        FlowLayout dlgUuidFlow = new FlowLayout(this, dp(6), dp(6));
+        LinearLayout.LayoutParams dflp = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+        dflp.topMargin = dp(8);
+        box.addView(dlgUuidFlow, dflp);
+
+        final Runnable[] refreshDlgUuids = new Runnable[1];
+        refreshDlgUuids[0] = () -> {
+            dlgUuidFlow.removeAllViews();
+            for (int i = 0; i < savedUuids.size(); i++) {
+                final int idx = i;
+                UuidStore.Item it = savedUuids.get(i);
+                TextView chip = miniBtn(it.name, PRIMARY_SOFT, PRIMARY_TEXT, 0, v -> etUuidDlg.setText(it.uuid));
+                chip.setOnLongClickListener(v -> {
+                    showUuidEditor(idx, it.uuid, refreshDlgUuids[0]);
+                    return true;
+                });
+                dlgUuidFlow.addView(chip);
+            }
+            dlgUuidFlow.addView(miniBtn("+ 保存当前UUID", Color.parseColor("#F1F5F9"), PRIMARY, LINE,
+                    v -> showUuidEditor(-1, etUuidDlg.getText().toString().trim(), refreshDlgUuids[0])));
+        };
+        refreshDlgUuids[0].run();
+
+        LinearLayout quickActionRow = hbox();
+        quickActionRow.setGravity(Gravity.END);
+        quickActionRow.setPadding(0, dp(8), 0, 0);
+        if (showExtraBtns && !connectedBleAddr.isEmpty() && !connectedBleAddr.equalsIgnoreCase(defaultMac)) {
+            quickActionRow.addView(miniBtn("用BLE地址", Color.parseColor("#F1F5F9"), SUB, LINE,
+                    v -> etMacDlg.setText(connectedBleAddr)));
+            quickActionRow.addView(gap(6));
+        }
+        TextView btnPickClassic = showExtraBtns
+                ? miniBtn("扫描经典", Color.parseColor("#F1F5F9"), TEXT, LINE, null)
                 : null;
         if (btnPickClassic != null) {
-            quickUuidRow.addView(btnPickClassic);
-            quickUuidRow.addView(gap(6));
+            quickActionRow.addView(btnPickClassic);
         }
-        quickUuidRow.addView(miniBtn("填入标准 SPP UUID", PRIMARY_SOFT, PRIMARY_TEXT, 0,
-                v -> etUuidDlg.setText(SppManager.STD_SPP_UUID)));
-        box.addView(quickUuidRow);
+        if (quickActionRow.getChildCount() > 0) {
+            box.addView(quickActionRow);
+        }
 
         AlertDialog dlg = new AlertDialog.Builder(this)
                 .setTitle("连接 SPP")
@@ -595,17 +751,31 @@ public class MainActivity extends Activity implements BleManager.Listener, SppMa
             }
             etSppMac.setText(mac);
             etSppUuid.setText(uuid);
+            saveLastSppUuid(uuid);
             dlg.dismiss();
             sppManager.connect(mac, uuid);
         }));
         dlg.show();
     }
 
+    private String loadLastSppUuid() {
+        return uuidStore != null ? uuidStore.loadLast() : "";
+    }
+
+    private void saveLastSppUuid(String uuid) {
+        if (uuidStore != null) uuidStore.saveLast(uuid);
+    }
+
     @SuppressLint("MissingPermission")
     private void updateMatchedClassicDevice() {
         matchedClassicMac = "";
         matchedClassicName = "";
-        if (!bleConnected || sppManager == null) return;
+        advExtractedMac = "";
+        if (!bleConnected) return;
+        if (bleManager != null) {
+            advExtractedMac = bleManager.getConnectedAdvMac();
+        }
+        if (sppManager == null) return;
         BluetoothDevice classic = sppManager.findMatchingClassicDevice(connectedBleName, connectedBleAddr);
         if (classic != null && classic.getAddress() != null) {
             matchedClassicMac = classic.getAddress();
@@ -620,9 +790,11 @@ public class MainActivity extends Activity implements BleManager.Listener, SppMa
             sppBleQuickBox.setVisibility(View.VISIBLE);
             tvSppBleDevName.setText(connectedBleName.isEmpty() ? "已连接 BLE 设备" : connectedBleName);
             if (!matchedClassicMac.isEmpty()) {
-                tvSppBleDevAddr.setText("经典 MAC: " + matchedClassicMac + "（已配对匹配）");
+                tvSppBleDevAddr.setText(matchedClassicMac + " (已配对)");
+            } else if (!advExtractedMac.isEmpty() && !advExtractedMac.equalsIgnoreCase(connectedBleAddr)) {
+                tvSppBleDevAddr.setText(advExtractedMac + " (广播包)");
             } else {
-                tvSppBleDevAddr.setText("未匹配到经典 MAC · 点击选择或输入");
+                tvSppBleDevAddr.setText(connectedBleAddr);
             }
         } else {
             sppBleQuickBox.setVisibility(View.GONE);
@@ -1048,16 +1220,27 @@ public class MainActivity extends Activity implements BleManager.Listener, SppMa
                     connectedBleAddr = dev.getAddress() != null ? dev.getAddress() : "";
                 }
                 updateMatchedClassicDevice();
-                if (!matchedClassicMac.isEmpty() && etSppMac != null && etSppMac.getText().toString().trim().isEmpty()) {
-                    etSppMac.setText(matchedClassicMac);
+                String preferred = resolvePreferredSppMac();
+                if (!preferred.isEmpty() && etSppMac != null && etSppMac.getText().toString().trim().isEmpty()) {
+                    etSppMac.setText(preferred);
+                }
+                tvBleStatus.setText("已连接");
+                if (tvBleDevInfo != null) {
+                    tvBleDevInfo.setText(connectedBleName + "  " + connectedBleAddr);
+                    tvBleDevInfo.setVisibility(View.VISIBLE);
                 }
             } else {
                 connectedBleName = "";
                 connectedBleAddr = "";
                 matchedClassicMac = "";
                 matchedClassicName = "";
+                advExtractedMac = "";
+                tvBleStatus.setText(info);
+                if (tvBleDevInfo != null) {
+                    tvBleDevInfo.setText("");
+                    tvBleDevInfo.setVisibility(View.GONE);
+                }
             }
-            tvBleStatus.setText(info);
             refreshTabUi();
             refreshSendUi();
             refreshSppBleQuickBox();
@@ -1162,7 +1345,7 @@ public class MainActivity extends Activity implements BleManager.Listener, SppMa
                 String addr = device.getAddress();
                 String title = ((n != null && !n.isEmpty()) ? n : "经典蓝牙设备") + " (" + addr + ")";
                 etSppMac.setText(addr);
-                showSppConnectDialog(title, addr, true, false);
+                showSppConnectDialog(title, addr, true, false, false);
             }
 
             @Override

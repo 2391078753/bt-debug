@@ -11,14 +11,20 @@ import android.bluetooth.BluetoothGattService;
 import android.bluetooth.BluetoothProfile;
 import android.bluetooth.le.BluetoothLeScanner;
 import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanRecord;
 import android.bluetooth.le.ScanResult;
 import android.content.Context;
 import android.os.Build;
+import android.os.ParcelUuid;
+import android.util.SparseArray;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
+import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
@@ -46,6 +52,7 @@ public class BleManager {
     private BluetoothGattCharacteristic selectedWriteChar;
     private List<BluetoothGattService> services = new ArrayList<>();
     private final Set<UUID> notifyEnabledUuids = new HashSet<>();
+    private final Map<String, ScanRecord> scanRecords = new HashMap<>();
     private boolean scanning = false;
     private boolean connected = false;
 
@@ -61,6 +68,39 @@ public class BleManager {
 
     public BluetoothDevice getConnectedDevice() {
         return connected ? connectedDevice : null;
+    }
+
+    /**
+     * 尝试从当前已连接 BLE 设备的原始广播包 AD Type 0xFF (Manufacturer Specific Data)
+     * 中提取前 6 字节作为候选 MAC（过滤全 00 / 全 FF）
+     */
+    public String getConnectedAdvMac() {
+        if (!connected || connectedDevice == null) return "";
+        ScanRecord rec = scanRecords.get(connectedDevice.getAddress());
+        if (rec == null || rec.getBytes() == null) return "";
+        byte[] raw = rec.getBytes();
+        int i = 0;
+        while (i < raw.length) {
+            int len = raw[i] & 0xFF;
+            if (len == 0 || i + len >= raw.length) break;
+            int type = raw[i + 1] & 0xFF;
+            if (type == 0xFF && len - 1 >= 6) {
+                int p = i + 2;
+                boolean allZero = true, allFf = true;
+                for (int k = 0; k < 6; k++) {
+                    int b = raw[p + k] & 0xFF;
+                    if (b != 0x00) allZero = false;
+                    if (b != 0xFF) allFf = false;
+                }
+                if (!allZero && !allFf) {
+                    return String.format(Locale.US, "%02X:%02X:%02X:%02X:%02X:%02X",
+                            raw[p] & 0xFF, raw[p + 1] & 0xFF, raw[p + 2] & 0xFF,
+                            raw[p + 3] & 0xFF, raw[p + 4] & 0xFF, raw[p + 5] & 0xFF);
+                }
+            }
+            i += len + 1;
+        }
+        return "";
     }
 
     public List<BluetoothGattService> getServices() {
@@ -153,8 +193,64 @@ public class BleManager {
     public void connect(BluetoothDevice device) {
         stopScan();
         disconnect();
-        listener.onLog("[BLE] 正在连接: " + device.getName() + " (" + device.getAddress() + ")");
+        listener.onLog("[BLE] 正在连接: " + device.getName() + " (" + device.getAddress() + ")"
+                + " type=" + deviceTypeText(device.getType())
+                + " bond=" + bondStateText(device.getBondState()));
+        logScanRecord(device.getAddress());
         gatt = device.connectGatt(context, false, gattCallback, BluetoothDevice.TRANSPORT_LE);
+    }
+
+    private void logScanRecord(String addr) {
+        ScanRecord rec = scanRecords.get(addr);
+        if (rec == null) return;
+        SparseArray<byte[]> mfg = rec.getManufacturerSpecificData();
+        if (mfg != null && mfg.size() > 0) {
+            for (int i = 0; i < mfg.size(); i++) {
+                int id = mfg.keyAt(i);
+                byte[] val = mfg.valueAt(i);
+                listener.onLog(String.format(Locale.US, "[BLE] 广播 MfgData(0x%04X): %s", id, HexUtil.bytesToHex(val)));
+            }
+        }
+        List<ParcelUuid> uuids = rec.getServiceUuids();
+        if (uuids != null && !uuids.isEmpty()) {
+            StringBuilder sb = new StringBuilder();
+            for (int i = 0; i < uuids.size(); i++) {
+                if (i > 0) sb.append(", ");
+                sb.append(shortUuid(uuids.get(i).getUuid()));
+            }
+            listener.onLog("[BLE] 广播 ServiceUUIDs: " + sb);
+        }
+        Map<ParcelUuid, byte[]> svcData = rec.getServiceData();
+        if (svcData != null && !svcData.isEmpty()) {
+            for (Map.Entry<ParcelUuid, byte[]> e : svcData.entrySet()) {
+                listener.onLog("[BLE] 广播 ServiceData(" + shortUuid(e.getKey().getUuid()) + "): " + HexUtil.bytesToHex(e.getValue()));
+            }
+        }
+        byte[] raw = rec.getBytes();
+        if (raw != null && raw.length > 0) {
+            int end = raw.length;
+            while (end > 0 && raw[end - 1] == 0) end--;
+            if (end > 0) {
+                listener.onLog("[BLE] 广播 Raw(" + end + "B): " + HexUtil.bytesToHex(raw, end));
+            }
+        }
+    }
+
+    private static String deviceTypeText(int t) {
+        switch (t) {
+            case BluetoothDevice.DEVICE_TYPE_CLASSIC: return "CLASSIC";
+            case BluetoothDevice.DEVICE_TYPE_LE: return "LE";
+            case BluetoothDevice.DEVICE_TYPE_DUAL: return "DUAL";
+            default: return "UNKNOWN";
+        }
+    }
+
+    private static String bondStateText(int s) {
+        switch (s) {
+            case BluetoothDevice.BOND_BONDED: return "BONDED";
+            case BluetoothDevice.BOND_BONDING: return "BONDING";
+            default: return "NONE";
+        }
     }
 
     public void disconnect() {
@@ -241,6 +337,9 @@ public class BleManager {
         @Override
         public void onScanResult(int callbackType, ScanResult result) {
             if (result != null && result.getDevice() != null) {
+                if (result.getScanRecord() != null) {
+                    scanRecords.put(result.getDevice().getAddress(), result.getScanRecord());
+                }
                 listener.onBleDeviceFound(result.getDevice(), result.getRssi());
             }
         }
@@ -312,6 +411,16 @@ public class BleManager {
             selectedWriteChar = defaultWrite != null ? defaultWrite : firstWrite;
             listener.onLog("[BLE] 发现 " + services.size() + " 个服务"
                     + (selectedWriteChar != null ? "，默认写特征=" + shortUuid(selectedWriteChar.getUuid()) : ""));
+            for (BluetoothGattService svc : services) {
+                StringBuilder sb = new StringBuilder();
+                sb.append("[BLE]   Svc ").append(shortUuid(svc.getUuid())).append(" -> ");
+                List<BluetoothGattCharacteristic> chs = svc.getCharacteristics();
+                for (int i = 0; i < chs.size(); i++) {
+                    if (i > 0) sb.append(", ");
+                    sb.append(shortUuid(chs.get(i).getUuid())).append("[").append(propsText(chs.get(i))).append("]");
+                }
+                listener.onLog(sb.toString());
+            }
             listener.onBleServicesReady(services, selectedWriteChar);
 
             if (defaultNotify != null) {
