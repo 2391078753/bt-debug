@@ -515,21 +515,20 @@ public class MainActivity extends Activity implements BleManager.Listener, SppMa
         return page;
     }
 
-    /** 点击已连接的 BLE 设备后，弹窗输入 SPP UUID 并发起连接 */
+    /** 点击已连接的 BLE 设备后，自动带入 BLE 的 MAC 地址，弹窗由用户输入 SPP UUID 并发起连接 */
     private void showSppConnectDialog() {
-        String defaultMac = !etSppMac.getText().toString().trim().isEmpty()
-                ? etSppMac.getText().toString().trim()
-                : connectedBleAddr;
+        String bleMac = connectedBleAddr;
+        if (!bleMac.isEmpty()) {
+            etSppMac.setText(bleMac);
+        }
         String devTitle = (connectedBleName.isEmpty() ? "已连接 BLE 设备" : connectedBleName)
-                + (connectedBleAddr.isEmpty() ? "" : " (" + connectedBleAddr + ")");
-        showSppConnectDialog(devTitle, defaultMac);
+                + (bleMac.isEmpty() ? "" : " (" + bleMac + ")");
+        showSppConnectDialog(devTitle, bleMac, true);
     }
 
     /** 弹窗确认/修改 MAC 与 SPP UUID 并发起连接 */
-    private void showSppConnectDialog(String devTitle, String defaultMac) {
-        String defaultUuid = etSppUuid.getText().toString().trim().isEmpty()
-                ? SppManager.STD_SPP_UUID
-                : etSppUuid.getText().toString().trim();
+    private void showSppConnectDialog(String devTitle, String defaultMac, boolean blankUuid) {
+        String defaultUuid = blankUuid ? "" : etSppUuid.getText().toString().trim();
 
         LinearLayout box = vbox();
         box.setPadding(dp(20), dp(10), dp(20), 0);
@@ -546,6 +545,9 @@ public class MainActivity extends Activity implements BleManager.Listener, SppMa
         EditText etUuidDlg = input("请输入 SPP UUID", defaultUuid);
         etUuidDlg.setTypeface(Typeface.MONOSPACE);
         box.addView(labeled("UUID", etUuidDlg));
+        if (blankUuid) {
+            etUuidDlg.requestFocus();
+        }
 
         LinearLayout quickUuidRow = hbox();
         quickUuidRow.setGravity(Gravity.END);
@@ -995,11 +997,22 @@ public class MainActivity extends Activity implements BleManager.Listener, SppMa
         });
     }
 
+    @SuppressLint("MissingPermission")
     @Override
     public void onBleStateChanged(boolean connected, String info) {
         runOnUiThread(() -> {
             bleConnected = connected;
-            if (!connected) {
+            if (connected) {
+                BluetoothDevice dev = bleManager != null ? bleManager.getConnectedDevice() : null;
+                if (dev != null) {
+                    String n = dev.getName();
+                    connectedBleName = (n != null && !n.isEmpty()) ? n : "BLE 设备";
+                    connectedBleAddr = dev.getAddress() != null ? dev.getAddress() : "";
+                    if (!connectedBleAddr.isEmpty() && etSppMac != null && etSppMac.getText().toString().trim().isEmpty()) {
+                        etSppMac.setText(connectedBleAddr);
+                    }
+                }
+            } else {
                 connectedBleName = "";
                 connectedBleAddr = "";
             }
@@ -1108,7 +1121,7 @@ public class MainActivity extends Activity implements BleManager.Listener, SppMa
                 String addr = device.getAddress();
                 String title = ((n != null && !n.isEmpty()) ? n : "经典蓝牙设备") + " (" + addr + ")";
                 etSppMac.setText(addr);
-                showSppConnectDialog(title, addr);
+                showSppConnectDialog(title, addr, false);
             }
 
             @Override

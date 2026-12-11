@@ -42,6 +42,7 @@ public class BleManager {
     private final Listener listener;
     private BluetoothLeScanner scanner;
     private BluetoothGatt gatt;
+    private BluetoothDevice connectedDevice;
     private BluetoothGattCharacteristic selectedWriteChar;
     private List<BluetoothGattService> services = new ArrayList<>();
     private final Set<UUID> notifyEnabledUuids = new HashSet<>();
@@ -56,6 +57,10 @@ public class BleManager {
 
     public boolean isConnected() {
         return connected;
+    }
+
+    public BluetoothDevice getConnectedDevice() {
+        return connected ? connectedDevice : null;
     }
 
     public List<BluetoothGattService> getServices() {
@@ -154,6 +159,7 @@ public class BleManager {
 
     public void disconnect() {
         connected = false;
+        connectedDevice = null;
         selectedWriteChar = null;
         services = new ArrayList<>();
         notifyEnabledUuids.clear();
@@ -251,13 +257,15 @@ public class BleManager {
         public void onConnectionStateChange(BluetoothGatt g, int status, int newState) {
             if (newState == BluetoothProfile.STATE_CONNECTED) {
                 connected = true;
-                String name = g.getDevice().getName();
-                String label = (name != null && !name.isEmpty() ? name + " " : "") + g.getDevice().getAddress();
+                connectedDevice = g.getDevice();
+                String name = connectedDevice.getName();
+                String label = (name != null && !name.isEmpty() ? name + " " : "") + connectedDevice.getAddress();
                 listener.onBleStateChanged(true, "已连接: " + label);
                 listener.onLog("[BLE] 已连接，请求 MTU 512...");
                 g.requestMtu(512);
             } else if (newState == BluetoothProfile.STATE_DISCONNECTED) {
                 connected = false;
+                connectedDevice = null;
                 selectedWriteChar = null;
                 services = new ArrayList<>();
                 notifyEnabledUuids.clear();
